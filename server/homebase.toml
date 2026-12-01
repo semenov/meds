@@ -1,0 +1,13 @@
+# `homebase` runs the dev server here, `./deploy.sh` deploys it.
+name = "meds"
+start = "go run ."
+
+[env]
+MEDS_TOKEN = "dev"
+DATA_DIR = "./data"
+
+[deploy]
+  server = "root@thor.semenov.ai"
+  health = "/healthz"
+  volumes = ["/data"]
+  memory = "64m"

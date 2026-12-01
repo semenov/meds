@@ -1,0 +1,13 @@
+# Secrets: the server token and the copy baked into the app at install time
+server/secrets/
+ios/Meds/ServerDefaults.json
+.env*
+
+# Local data and build output
+server/data/
+server/bin/
+ios/build/
+ios/Meds.xcodeproj/
+*.xcresult
+.DS_Store
+xcuserdata/
