@@ -166,7 +166,9 @@ final class Store {
     /// Intakes, newest first. Entries keep their insertion order inside an intake.
     func intakes(for s: String) -> [Intake] {
         let mine = live.filter { $0.profileID == s }
-        let grouped = Dictionary(grouping: mine) { $0.takenAt }
+        // Whole seconds: a Date that went through JSON and back can differ in the last
+        // bits of the fraction, and an exact match would split one intake in two.
+        let grouped = Dictionary(grouping: mine) { $0.takenAt.timeIntervalSince1970.rounded() }
         return grouped.keys.sorted(by: >).map { Intake(entries: grouped[$0]!) }
     }
 
@@ -270,6 +272,7 @@ final class Store {
         var remaining = d.original
         var saved: [Entry] = []
         let note = d.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let at = Date(timeIntervalSince1970: d.takenAt.timeIntervalSince1970.rounded())
         for m in d.meds {
             let name = Self.medName(m.name)
             guard !name.isEmpty else { continue }
@@ -277,12 +280,12 @@ final class Store {
             if let i = remaining.firstIndex(where: { $0.name.lowercased() == name.lowercased() }) {
                 e = remaining.remove(at: i)
             } else {
-                e = Entry(profileID: d.profileID, name: name, dose: "", takenAt: d.takenAt)
+                e = Entry(profileID: d.profileID, name: name, dose: "", takenAt: at)
             }
             e.profileID = d.profileID
             e.name = name
             e.dose = Self.normalizeDose(m.dose)
-            e.takenAt = d.takenAt
+            e.takenAt = at
             e.note = note
             upsert(e)
             saved.append(e)
