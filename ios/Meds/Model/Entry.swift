@@ -1,5 +1,30 @@
 import Foundation
 
+/// Times on disk and on the wire are integers, never floats: a float time that goes through
+/// JSON and back can come out a hair different, and then equal times stop comparing equal.
+/// When a med was taken is whole unix seconds; when a record was last edited is unix
+/// milliseconds, so two quick edits still get different stamps.
+enum Stamp {
+    static var now: Int64 { ms(Date.now.timeIntervalSince1970) }
+    static func seconds(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970.rounded()) }
+    static func ms(_ seconds: Double) -> Int64 { Int64((seconds * 1000).rounded()) }
+    /// Set in a decoder's userInfo to read a file written when times were float seconds.
+    static let legacy = CodingUserInfoKey(rawValue: "legacyFloatTimes")!
+}
+
+extension Decoder {
+    var legacyTimes: Bool { userInfo[Stamp.legacy] as? Bool == true }
+}
+
+extension KeyedDecodingContainer {
+    func decodeSeconds(_ k: Key, legacy: Bool) throws -> Int64 {
+        legacy ? Int64(try decode(Double.self, forKey: k).rounded()) : try decode(Int64.self, forKey: k)
+    }
+    func decodeMs(_ k: Key, legacy: Bool) throws -> Int64 {
+        legacy ? Stamp.ms(try decode(Double.self, forKey: k)) : try decode(Int64.self, forKey: k)
+    }
+}
+
 /// Whoever takes the medicines: me, a child, a parent, a pet…
 struct Profile: Codable, Identifiable, Hashable {
     var id: String = UUID().uuidString
@@ -8,7 +33,7 @@ struct Profile: Codable, Identifiable, Hashable {
     var color: Int = 0
     var position: Double = 0
     var deleted: Bool = false
-    var updatedAt: Date = .now
+    var updatedAt: Int64 = Stamp.now   // unix ms
 
     enum CodingKeys: String, CodingKey {
         case id, name, emoji, color, position, deleted
@@ -30,7 +55,7 @@ struct Profile: Codable, Identifiable, Hashable {
         color = try c.decodeIfPresent(Int.self, forKey: .color) ?? 0
         position = try c.decodeIfPresent(Double.self, forKey: .position) ?? 0
         deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
-        updatedAt = Date(timeIntervalSince1970: try c.decode(Double.self, forKey: .updatedAt))
+        updatedAt = try c.decodeMs(.updatedAt, legacy: d.legacyTimes)
     }
 
     func encode(to e: Encoder) throws {
@@ -41,7 +66,7 @@ struct Profile: Codable, Identifiable, Hashable {
         try c.encode(color, forKey: .color)
         try c.encode(position, forKey: .position)
         try c.encode(deleted, forKey: .deleted)
-        try c.encode(updatedAt.timeIntervalSince1970, forKey: .updatedAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
     }
 
     var avatar: String { emoji.isEmpty ? String(name.prefix(1)).uppercased() : emoji }
@@ -54,10 +79,16 @@ struct Entry: Codable, Identifiable, Hashable {
     var profileID: String
     var name: String
     var dose: String
-    var takenAt: Date
+    private var takenSeconds: Int64   // unix seconds
     var note: String = ""
     var deleted: Bool = false
-    var updatedAt: Date = .now
+    var updatedAt: Int64 = Stamp.now   // unix ms
+
+    /// Always whole seconds, so entries of one intake have exactly the same time.
+    var takenAt: Date {
+        get { Date(timeIntervalSince1970: TimeInterval(takenSeconds)) }
+        set { takenSeconds = Stamp.seconds(newValue) }
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, name, dose, note, deleted
@@ -68,7 +99,7 @@ struct Entry: Codable, Identifiable, Hashable {
         self.profileID = profileID
         self.name = name
         self.dose = dose
-        self.takenAt = takenAt
+        self.takenSeconds = Stamp.seconds(takenAt)
     }
 
     init(from d: Decoder) throws {
@@ -79,8 +110,8 @@ struct Entry: Codable, Identifiable, Hashable {
         dose = try c.decodeIfPresent(String.self, forKey: .dose) ?? ""
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
-        takenAt = Date(timeIntervalSince1970: try c.decode(Double.self, forKey: .takenAt))
-        updatedAt = Date(timeIntervalSince1970: try c.decode(Double.self, forKey: .updatedAt))
+        takenSeconds = try c.decodeSeconds(.takenAt, legacy: d.legacyTimes)
+        updatedAt = try c.decodeMs(.updatedAt, legacy: d.legacyTimes)
     }
 
     func encode(to e: Encoder) throws {
@@ -91,8 +122,8 @@ struct Entry: Codable, Identifiable, Hashable {
         try c.encode(dose, forKey: .dose)
         try c.encode(note, forKey: .note)
         try c.encode(deleted, forKey: .deleted)
-        try c.encode(takenAt.timeIntervalSince1970, forKey: .takenAt)
-        try c.encode(updatedAt.timeIntervalSince1970, forKey: .updatedAt)
+        try c.encode(takenSeconds, forKey: .takenAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
     }
 
     var label: String { dose.isEmpty ? name : "\(name) \(dose)" }

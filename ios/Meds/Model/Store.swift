@@ -11,8 +11,8 @@ final class Store {
     private(set) var lastSync: Date?
     private(set) var syncError: String?
 
-    private var pending: [String: Date] = [:]          // entry id → updatedAt not yet on the server
-    private var pendingProfiles: [String: Date] = [:]  // the same for profiles
+    private var pending: [String: Int64] = [:]          // entry id → updatedAt (ms) not yet on the server
+    private var pendingProfiles: [String: Int64] = [:]  // the same for profiles
     private var cursor: Int64 = 0
 
     var serverURL: String {
@@ -33,7 +33,18 @@ final class Store {
         didSet { defaults.set(Array(hiddenPresets), forKey: "hiddenPresets") }
     }
 
+    /// meds.json. Version 1: all times are integers (see `Stamp`). No version: float seconds.
     private struct Saved: Codable {
+        var version: Int? = 1
+        var entries: [Entry]
+        var profiles: [Profile]?
+        var pending: [String: Int64]
+        var pendingProfiles: [String: Int64]?
+        var cursor: Int64
+        var lastSync: Int64?   // unix ms
+    }
+
+    private struct SavedV0: Decodable {
         var entries: [Entry]
         var profiles: [Profile]?
         var pending: [String: Double]
@@ -84,7 +95,7 @@ final class Store {
             // already on the server win.
             var me = Profile(name: "Я", emoji: "🙂")
             me.id = "me"
-            me.updatedAt = Date(timeIntervalSince1970: 1)
+            me.updatedAt = 1000   // 1 s after the epoch: any real edit wins over it
             allProfiles.append(me)
             pendingProfiles[me.id] = me.updatedAt
             persist()
@@ -132,7 +143,7 @@ final class Store {
         var p = p
         p.name = p.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !p.name.isEmpty else { return }
-        p.updatedAt = .now
+        p.updatedAt = Stamp.now
         if let i = allProfiles.firstIndex(where: { $0.id == p.id }) { allProfiles[i] = p } else { allProfiles.append(p) }
         pendingProfiles[p.id] = p.updatedAt
         persist()
@@ -166,9 +177,7 @@ final class Store {
     /// Intakes, newest first. Entries keep their insertion order inside an intake.
     func intakes(for s: String) -> [Intake] {
         let mine = live.filter { $0.profileID == s }
-        // Whole seconds: a Date that went through JSON and back can differ in the last
-        // bits of the fraction, and an exact match would split one intake in two.
-        let grouped = Dictionary(grouping: mine) { $0.takenAt.timeIntervalSince1970.rounded() }
+        let grouped = Dictionary(grouping: mine) { $0.takenAt }
         return grouped.keys.sorted(by: >).map { Intake(entries: grouped[$0]!) }
     }
 
@@ -272,7 +281,6 @@ final class Store {
         var remaining = d.original
         var saved: [Entry] = []
         let note = d.note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let at = Date(timeIntervalSince1970: d.takenAt.timeIntervalSince1970.rounded())
         for m in d.meds {
             let name = Self.medName(m.name)
             guard !name.isEmpty else { continue }
@@ -280,12 +288,12 @@ final class Store {
             if let i = remaining.firstIndex(where: { $0.name.lowercased() == name.lowercased() }) {
                 e = remaining.remove(at: i)
             } else {
-                e = Entry(profileID: d.profileID, name: name, dose: "", takenAt: at)
+                e = Entry(profileID: d.profileID, name: name, dose: "", takenAt: d.takenAt)
             }
             e.profileID = d.profileID
             e.name = name
             e.dose = Self.normalizeDose(m.dose)
-            e.takenAt = at
+            e.takenAt = d.takenAt
             e.note = note
             upsert(e)
             saved.append(e)
@@ -310,7 +318,7 @@ final class Store {
 
     private func upsert(_ e: Entry) {
         var e = e
-        e.updatedAt = .now
+        e.updatedAt = Stamp.now
         if let i = entries.firstIndex(where: { $0.id == e.id }) { entries[i] = e } else { entries.append(e) }
         pending[e.id] = e.updatedAt
     }
@@ -409,14 +417,28 @@ final class Store {
     // MARK: Files
 
     private func load() {
-        guard let data = try? Data(contentsOf: file),
-              let s = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        guard let data = try? Data(contentsOf: file) else { return }
+        struct Version: Decodable { var version: Int? }
+        let s: Saved
+        if (try? JSONDecoder().decode(Version.self, from: data))?.version != nil {
+            guard let v1 = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+            s = v1
+        } else {
+            let dec = JSONDecoder()
+            dec.userInfo[Stamp.legacy] = true
+            guard let v0 = try? dec.decode(SavedV0.self, from: data) else { return }
+            // The same conversion as for the records, so pending stamps still match them.
+            s = Saved(entries: v0.entries, profiles: v0.profiles,
+                      pending: v0.pending.mapValues(Stamp.ms),
+                      pendingProfiles: v0.pendingProfiles?.mapValues(Stamp.ms),
+                      cursor: v0.cursor, lastSync: v0.lastSync.map(Stamp.ms))
+        }
         entries = s.entries
         allProfiles = s.profiles ?? []
-        pending = s.pending.mapValues { Date(timeIntervalSince1970: $0) }
-        pendingProfiles = (s.pendingProfiles ?? [:]).mapValues { Date(timeIntervalSince1970: $0) }
+        pending = s.pending
+        pendingProfiles = s.pendingProfiles ?? [:]
         cursor = s.cursor
-        lastSync = s.lastSync.map { Date(timeIntervalSince1970: $0) }
+        lastSync = s.lastSync.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         recolor()
     }
 
@@ -428,9 +450,8 @@ final class Store {
     private func persist() {
         recolor()
         let s = Saved(entries: entries, profiles: allProfiles,
-                      pending: pending.mapValues(\.timeIntervalSince1970),
-                      pendingProfiles: pendingProfiles.mapValues(\.timeIntervalSince1970),
-                      cursor: cursor, lastSync: lastSync?.timeIntervalSince1970)
+                      pending: pending, pendingProfiles: pendingProfiles,
+                      cursor: cursor, lastSync: lastSync.map { Stamp.ms($0.timeIntervalSince1970) })
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: file, options: .atomic) }
         try? exportText().write(to: textFile, atomically: true, encoding: .utf8)
     }

@@ -34,7 +34,7 @@ if match:
 else:
     subject = str(uuid.uuid4()).upper()
     new_profile = {"id": subject, "name": who, "emoji": emoji, "color": len(profiles),
-                   "position": len(profiles), "deleted": False, "updated_at": dt.datetime.now().timestamp()}
+                   "position": len(profiles), "deleted": False, "updated_at": int(dt.datetime.now().timestamp() * 1000)}
     print(f"profile {who!r} does not exist yet; it will be created")
 tz = ZoneInfo(os.environ.get("MEDS_TZ", "Europe/Belgrade"))
 now = dt.datetime.now(tz)
@@ -80,12 +80,12 @@ for raw in sys.stdin:
     else:
         year = now.year if dt.datetime(now.year, int(mo), int(d), tzinfo=tz) <= now + dt.timedelta(days=1) else now.year - 1
     t = dt.datetime(year, int(mo), int(d), int(h), int(mi), tzinfo=tz)
-    ts = t.timestamp()
+    ts = int(t.timestamp())  # whole unix seconds
     for name, dose in parse_meds(rest):
-        eid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"meds:{subject}:{int(ts)}:{name.lower()}:{dose}")).upper()
+        eid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"meds:{subject}:{ts}:{name.lower()}:{dose}")).upper()
         note = ("не уверен: " + ", ".join(unsure)) if unsure else ""
         entries.append({"id": eid, "subject": subject, "name": name, "dose": dose,
-                        "taken_at": ts, "note": note, "deleted": False, "updated_at": 1.0})
+                        "taken_at": ts, "note": note, "deleted": False, "updated_at": 1000})  # unix ms: 1 s after the epoch, any app edit wins
 
 for e in entries:
     print(dt.datetime.fromtimestamp(e["taken_at"], tz).strftime("%d.%m.%Y %H:%M"), "|", e["name"], "|", e["dose"], "|", e["note"])

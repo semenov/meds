@@ -12,8 +12,8 @@ Medicine log for any number of profiles (me, kids, parents, pets). iPhone app + 
   or `28.11 02:25 пробиотик омега-3 глюкозамин хондроитин` (several meds at once; a number after a name is its dose).
   Ids are derived from the line content, so re-importing the same lines adds nothing.
 
-Data model: profiles (id, name, emoji, color, position) and entries (`subject` = profile id). Each entry has `taken_at` (when it was actually taken; can be set back when entering later)
-and `updated_at` (newest edit wins on sync). Entries of one subject with the same `taken_at` form one intake (shown, edited and exported as one line;
+Data model: profiles (id, name, emoji, color, position) and entries (`subject` = profile id). Each entry has `taken_at` (when it was actually taken, whole unix seconds; can be set back when entering later)
+and `updated_at` (newest edit wins on sync, unix milliseconds). All times are integers, never floats. Entries of one subject with the same `taken_at` form one intake (shown, edited and exported as one line;
 one-tap buttons are built from the most frequent sets). Deletes are soft (`deleted: true`) so they sync.
 The app groups entries by "day" starting at 05:00 (configurable), so after-midnight pills count toward
 the previous evening.

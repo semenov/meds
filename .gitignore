@@ -11,3 +11,4 @@ ios/Meds.xcodeproj/
 *.xcresult
 .DS_Store
 xcuserdata/
+server/meds

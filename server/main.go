@@ -39,10 +39,10 @@ type Entry struct {
 	Subject   string  `json:"subject"` // profile id
 	Name      string  `json:"name"`
 	Dose      string  `json:"dose"`
-	TakenAt   float64 `json:"taken_at"` // unix seconds
+	TakenAt   int64   `json:"taken_at"` // unix seconds, whole
 	Note      string  `json:"note"`
 	Deleted   bool    `json:"deleted"`
-	UpdatedAt float64 `json:"updated_at"` // unix seconds, set by the client that edited it
+	UpdatedAt int64   `json:"updated_at"` // unix milliseconds, set by the client that edited it
 	Seq       int64   `json:"seq"`
 }
 
@@ -54,7 +54,7 @@ type Profile struct {
 	Color     int     `json:"color"`    // palette index in the app
 	Position  float64 `json:"position"` // order in the app
 	Deleted   bool    `json:"deleted"`
-	UpdatedAt float64 `json:"updated_at"`
+	UpdatedAt int64   `json:"updated_at"` // unix milliseconds
 	Seq       int64   `json:"seq"`
 }
 
@@ -70,10 +70,10 @@ CREATE TABLE IF NOT EXISTS entries (
 	subject TEXT NOT NULL,
 	name TEXT NOT NULL,
 	dose TEXT NOT NULL DEFAULT '',
-	taken_at REAL NOT NULL,
+	taken_at INTEGER NOT NULL,
 	note TEXT NOT NULL DEFAULT '',
 	deleted INTEGER NOT NULL DEFAULT 0,
-	updated_at REAL NOT NULL,
+	updated_at INTEGER NOT NULL,
 	seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS entries_seq ON entries(seq);
@@ -84,10 +84,59 @@ CREATE TABLE IF NOT EXISTS profiles (
 	color INTEGER NOT NULL DEFAULT 0,
 	position REAL NOT NULL DEFAULT 0,
 	deleted INTEGER NOT NULL DEFAULT 0,
-	updated_at REAL NOT NULL,
+	updated_at INTEGER NOT NULL,
 	seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS profiles_seq ON profiles(seq);`
+
+// migrateIntTimes turns the version-0 float columns (taken_at and updated_at in fractional
+// seconds) into integers: taken_at in whole seconds, updated_at in milliseconds. Floats made
+// equal times compare unequal after a round trip through the app.
+const migrateIntTimes = `
+ALTER TABLE entries RENAME TO entries_v0;
+ALTER TABLE profiles RENAME TO profiles_v0;
+DROP INDEX IF EXISTS entries_seq;
+DROP INDEX IF EXISTS profiles_seq;
+` + schema + `
+INSERT INTO entries (id, subject, name, dose, taken_at, note, deleted, updated_at, seq)
+	SELECT id, subject, name, dose, CAST(ROUND(taken_at) AS INTEGER), note, deleted,
+	       CAST(ROUND(updated_at * 1000) AS INTEGER), seq FROM entries_v0;
+INSERT INTO profiles (id, name, emoji, color, position, deleted, updated_at, seq)
+	SELECT id, name, emoji, color, position, deleted,
+	       CAST(ROUND(updated_at * 1000) AS INTEGER), seq FROM profiles_v0;
+DROP TABLE entries_v0;
+DROP TABLE profiles_v0;
+PRAGMA user_version = 1;`
+
+// migrate brings an existing database to the current schema, in one transaction.
+func migrate(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	var tables int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'entries'`).Scan(&tables); err != nil {
+		return err
+	}
+	if tables == 0 { // fresh database
+		_, err := db.Exec(schema + `PRAGMA user_version = 1;`)
+		return err
+	}
+	if v >= 1 {
+		_, err := db.Exec(schema)
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(migrateIntTimes); err != nil {
+		return err
+	}
+	log.Print("migrated times to integers")
+	return tx.Commit()
+}
 
 func main() {
 	dir := envOr("DATA_DIR", "./data")
@@ -99,7 +148,7 @@ func main() {
 		log.Fatal(err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(db); err != nil {
 		log.Fatal(err)
 	}
 	s := &server{db: db, token: os.Getenv("MEDS_TOKEN"), dir: dir}
@@ -242,8 +291,8 @@ func (s *server) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// newer reports whether the incoming version beats the stored one (or there is none).
-	newer := func(table, id string, updated float64) (bool, error) {
-		var cur float64
+	newer := func(table, id string, updated int64) (bool, error) {
+		var cur int64
 		err := tx.QueryRow(`SELECT updated_at FROM `+table+` WHERE id = ?`, id).Scan(&cur)
 		if errors.Is(err, sql.ErrNoRows) {
 			return true, nil
@@ -327,11 +376,11 @@ func (s *server) exportText(w http.ResponseWriter, r *http.Request) {
 		b.WriteString(strings.TrimSpace(p.Emoji+" "+p.Name) + "\n")
 		// One line per intake: entries of the same moment go together, like in the notes.
 		var line []string
-		var at float64
+		var at int64
 		var note string
 		flush := func() {
 			if len(line) > 0 {
-				s := time.Unix(int64(at), 0).In(loc).Format("02.01.2006 15:04") + " " + strings.Join(line, " ")
+				s := time.Unix(at, 0).In(loc).Format("02.01.2006 15:04") + " " + strings.Join(line, " ")
 				if note != "" {
 					s += " — " + note
 				}
